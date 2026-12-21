@@ -1,0 +1,14 @@
+command:
+  - streamlit
+  - run
+  - app.py
+
+env:
+  - name: SERVING_ENDPOINT_NAME
+    valueFrom: travel_tet_assistant
+
+resources:
+  - name: travel_tet_assistant
+    resource_type: serving_endpoint
+    serving_endpoint:
+      name: travel_tet_assistant

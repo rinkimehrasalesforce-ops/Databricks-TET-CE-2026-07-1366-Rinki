@@ -1,0 +1,101 @@
+# orchestration job for the travel TET platform (Task 6)
+# bronze -> silver -> dq gate -> scd1 customer -> gold
+# the notebooks live in the Git folder next to this bundle, so notebook_path uses absolute /Workspace paths
+resources:
+  jobs:
+    travel_tet_pipeline:
+      name: travel_tet_pipeline
+
+      # job parameters; every task receives them through {{job.parameters.<name>}}
+      parameters:
+        - name: catalog
+          default: travel
+        - name: env
+          default: dev
+        - name: batch_id
+          default: batch_01
+        - name: as_of_date
+          default: "2026-12-21"
+        - name: dq_reject_threshold_pct
+          default: "5"
+        - name: simulate_failure
+          default: "true"
+
+      tasks:
+        # 1. raw ingestion; the only task with a retry
+        - task_key: ingest_bronze
+          notebook_task:
+            notebook_path: /Workspace/Users/rinkimehra@cyntexa.com/Databricks-TET-CE-2026-07-1366-Rinki/notebooks/02_bronze_ingestion
+            base_parameters:
+              catalog: "{{job.parameters.catalog}}"
+              environment: "{{job.parameters.env}}"
+              source_volume: "/Volumes/{{job.parameters.catalog}}/landing/source_files"
+              batch_id: "{{job.parameters.batch_id}}"
+          timeout_seconds: 1800
+          max_retries: 1
+          min_retry_interval_millis: 120000
+          retry_on_timeout: true
+
+        # 2. silver cleansing; fails on demand when simulate_failure is true
+        - task_key: silver_transform
+          depends_on:
+            - task_key: ingest_bronze
+          timeout_seconds: 1800
+          notebook_task:
+            notebook_path: /Workspace/Users/rinkimehra@cyntexa.com/Databricks-TET-CE-2026-07-1366-Rinki/notebooks/03_silver_quality
+            base_parameters:
+              catalog: "{{job.parameters.catalog}}"
+              environment: "{{job.parameters.env}}"
+              as_of_date: "{{job.parameters.as_of_date}}"
+              simulate_failure: "{{job.parameters.simulate_failure}}"
+
+        # 3. quality gate; fails the job when any table rejects over the threshold
+        - task_key: dq_gate
+          depends_on:
+            - task_key: silver_transform
+          timeout_seconds: 600
+          notebook_task:
+            notebook_path: /Workspace/Users/rinkimehra@cyntexa.com/Databricks-TET-CE-2026-07-1366-Rinki/notebooks/dq_gate
+            base_parameters:
+              catalog: "{{job.parameters.catalog}}"
+              env: "{{job.parameters.env}}"
+              dq_reject_threshold_pct: "{{job.parameters.dq_reject_threshold_pct}}"
+
+        # 4. customer dimension
+        - task_key: scd1_customer
+          depends_on:
+            - task_key: dq_gate
+          timeout_seconds: 1200
+          notebook_task:
+            notebook_path: /Workspace/Users/rinkimehra@cyntexa.com/Databricks-TET-CE-2026-07-1366-Rinki/notebooks/04_scd1_customer
+            base_parameters:
+              catalog: "{{job.parameters.catalog}}"
+              environment: "{{job.parameters.env}}"
+              as_of_date: "{{job.parameters.as_of_date}}"
+
+        # 5. gold star schema, KPIs and reconciliation
+        - task_key: gold_build
+          depends_on:
+            - task_key: scd1_customer
+          timeout_seconds: 1800
+          notebook_task:
+            notebook_path: /Workspace/Users/rinkimehra@cyntexa.com/Databricks-TET-CE-2026-07-1366-Rinki/notebooks/05_gold_model
+            base_parameters:
+              catalog: "{{job.parameters.catalog}}"
+              environment: "{{job.parameters.env}}"
+              as_of_date: "{{job.parameters.as_of_date}}"
+
+      # one run at a time; new runs queue instead of overlapping
+      queue:
+        enabled: true
+      max_concurrent_runs: 1
+
+      # daily refresh at 6 am india time
+      schedule:
+        quartz_cron_expression: "0 0 6 * * ?"
+        timezone_id: "Asia/Kolkata"
+
+      # support teams see critical failures
+      email_notifications:
+        on_failure:
+          - rinkimehra@cyntexa.com
